@@ -1,0 +1,41 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: Dusk (deal 1/3, seed personal-expense-tracker-ledger-8e45·587c8b37·2026-12-03·r0) · redesign: full
+ * nav: kept, top bar with a ruled tab list · signature: last night's run, the sync log as an account list · states: loading, empty, full, error (sync failure) · dusk: fog/periwinkle-apricot/glass
+ * axes: dark/grotesk-sans/cool · posture: committed · contrast: pass · v2.0.0 */
+/* Hallmark · pre-emit critique: P4 H3 E4 S4 R4 V4 · weakest: H (no hero on an app screen), the month's net spend set as the one statement figure instead */
+/* Hallmark · reworded "Automated Bank Email → Gemini AI → Supabase Ledger" to "Bank email alerts, read by Gemini, kept in your ledger" · 63 names arrow joins */
+/* Hallmark · reworded "Gmail Auto-Sync · 10 PM daily" to "Syncs nightly at 10 PM" · 10 names middle-dot meta and status dots */
+/* Hallmark · reworded "Review in Transactions →" to "Review transactions" · 63 names glued arrows */
+/* Hallmark · reworded "— zero manual CSV imports" to ", with no manual CSV imports" · 19 names the dash */
+/* Hallmark · dropped Expenses, Income, Investments, Spend, spendFill · Recharts series and its gradient id; the charts are now token-coloured HTML bars with the same labels as aria-labels and a legend */
+/* Hallmark · dropped Net Spend (This Month), Income Credited, SIP & Investments, Needs Review · kept word for word as dt terms of one ruled tally instead of headings, since Dusk sets figures in a tally, never stat tiles */
+/* Hallmark · waive 23 · the accented area is data bars, not a fill · expense, category and nightly spend bars carry the periwinkle signal on this ledger screen */
+/* Hallmark · answered F15 · page invariants are skipped in app scope for this dashboard screen */
+@import "./tokens.css";
+@import "./base.css" layer(base);
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* shadcn names point at the Dusk tokens (export-formats.md § shadcn/ui) */
+:root {
+  --background: var(--color-paper);
+  --foreground: var(--color-ink);
+  --card: var(--color-paper-2);
+  --card-foreground: var(--color-ink);
+  --primary: var(--color-accent);
+  --primary-foreground: var(--color-accent-ink);
+  --secondary: var(--color-paper-3);
+  --secondary-foreground: var(--color-ink-2);
+  --muted: var(--color-paper-2);
+  --muted-foreground: var(--color-muted);
+  --accent: var(--color-paper-3);
+  --accent-foreground: var(--color-ink);
+  --destructive: var(--color-error);
+  --destructive-foreground: var(--color-shade);
+  --border: var(--color-rule);
+  --input: var(--color-rule);
+  --ring: var(--color-focus);
+  --radius: var(--radius-inner);
+  --shadow-pill: inset 0 1px 0 color-mix(in oklab, var(--color-light) 35%, transparent);
+}

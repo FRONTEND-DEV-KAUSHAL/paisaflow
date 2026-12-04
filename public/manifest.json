@@ -1,0 +1,9 @@
+{
+  "name": "PaisaFlow — Automated Expense Tracker",
+  "short_name": "PaisaFlow",
+  "description": "Automatic Gmail-to-Supabase personal expense tracker with AI classification and charts.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f121a",
+  "theme_color": "#0f121a"
+}
