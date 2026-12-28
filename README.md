@@ -28,8 +28,11 @@ Every UPI payment, card swipe, salary credit and SIP debit already lands in your
 - **No double counting.** Three layers of deduplication: Gmail message ID, bank reference number (UTR/RRN), and a SHA-256 fingerprint of amount, merchant and time.
 - **Five clean buckets.** Expense, income, refund, investment and transfer are kept apart, so a SIP or a self-transfer never inflates your spending.
 - **Review queue.** Low-confidence extractions are flagged for a one-click approve or edit.
-- **Merchant rules.** Deterministic overrides (`netflix` is always Subscriptions) applied before the AI.
-- **Dashboard.** Net spend this month, 6-month cashflow, spending by category, the last 7 days, budgets and recurring payments. Works on phones too.
+- **Merchant rules that learn from you.** Fix a transaction once, tick "Always use this", and that merchant is right from then on. Also editable in the Budgets & Rules tab.
+- **Budgets and alerts.** Set monthly limits and see what is near or over them, charges much larger than usual, and new recurring payments.
+- **CSV export** of whatever the table is showing, and an **Ignore** button for rows that should not count.
+- **Resumable sync.** Emails are read one at a time under Gemini's per-minute limit. If a run is cut off, the next one starts at the first email it missed.
+- **Dashboard.** Net spend for any month, 6-month cashflow, spending by category, the last 7 days, budgets and recurring payments. Works on phones too.
 - **Cash and manual entries** for anything that never sends an email.
 - **Demo mode.** Run it with zero accounts or keys to try the whole UI on sample data.
 
@@ -57,7 +60,8 @@ flowchart LR
 | AI extraction (Gemini, model fallback, Zod schema) | `src/lib/ai/extract-transaction.ts` |
 | Deduplication | `src/lib/pipeline/dedupe.ts` |
 | Merchant rules and classification | `src/lib/pipeline/reconcile.ts` |
-| Nightly job (only new mail since the last successful sync) | `src/lib/inngest/functions.ts` |
+| Nightly job | `src/lib/inngest/functions.ts` |
+| Pacing, retries and resuming | `src/lib/sync/*` |
 | Database schema and RLS policies | `supabase/migrations/0001_init.sql` |
 
 ## Tech stack
@@ -84,10 +88,10 @@ cp .env.example .env.local      # NEXT_PUBLIC_DEMO_MODE=true is already set
 npm run dev                     # http://localhost:3000
 ```
 
-Run the extraction pipeline against 8 sample bank emails:
+Run the tests (the pipeline on 8 sample bank emails, then the sync logic):
 
 ```bash
-npm run test:pipeline
+npm test
 ```
 
 ## Run it for real
@@ -114,6 +118,7 @@ You need free accounts on Supabase, Google Cloud, Google AI Studio, Inngest and 
 | `GOOGLE_REDIRECT_URI` | `https://your-domain/api/gmail/callback` |
 | `TOKEN_ENCRYPTION_KEY` | 64 hex characters, from `openssl rand -hex 32` |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | Gemini API key from Google AI Studio |
+| `GEMINI_SECONDS_BETWEEN_CALLS` | Optional, default `5`. Lower it if your Gemini plan allows more than 15 requests a minute |
 | `INNGEST_EVENT_KEY` / `INNGEST_SIGNING_KEY` | From your Inngest app |
 | `NEXT_PUBLIC_SENTRY_DSN` | Optional, for error tracking |
 
@@ -136,14 +141,15 @@ You need free accounts on Supabase, Google Cloud, Google AI Studio, Inngest and 
 
 ## Known limits
 
-- While the Google OAuth app is in **Testing** mode, Google expires refresh tokens after 7 days. Publish the app (an unverified app is fine for personal use, up to 100 users) to keep Gmail connected.
-- Budgets and merchant rules have no editing screen yet; add them in the Supabase Table Editor.
+- While the Google OAuth app is in **Testing** mode, Google expires refresh tokens after 7 days. Publish the app (an unverified app is fine for personal use, up to 100 users) to keep Gmail connected. When access does expire, the app shows a Reconnect button.
+- One sync runs at a time for the whole app, because every user shares the same Gemini quota.
 - The email filter and prompts are tuned for Indian banks, UPI and INR.
 
 ## Roadmap
 
-- [ ] Budget and merchant-rule editor in the app
-- [ ] Learn merchant rules from your manual corrections
-- [ ] Nightly alerts for budgets, new subscriptions and unusual charges
+- [x] Budget and merchant-rule editor in the app
+- [x] Learn merchant rules from your manual corrections
+- [x] In-app alerts for budgets, new subscriptions and unusual charges
+- [ ] Send those alerts by email or Telegram
 - [ ] Ask questions about your spending in plain language
 - [ ] Receipt photo capture for cash expenses

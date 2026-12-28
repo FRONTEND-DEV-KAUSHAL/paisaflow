@@ -1,11 +1,12 @@
 "use client";
 
 import * as React from "react";
-import { AlertCircle, CheckCircle2, LogOut, Mail, Plus, RefreshCw, Sparkles, Wallet } from "lucide-react";
+import { AlertCircle, CheckCircle2, ChevronLeft, ChevronRight, LogOut, Mail, Plus, RefreshCw, Sparkles, Wallet } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { TransactionsTable } from "@/components/transactions-table";
 import { TransactionDialog } from "@/components/transaction-dialog";
+import { BudgetsRules } from "@/components/budgets-rules";
 import {
   DAILY_SPEND_TREND,
   INITIAL_BUDGETS,
@@ -15,12 +16,27 @@ import {
 } from "@/lib/demo-data";
 import { formatINR } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
-import type { Budget, SyncRun, Transaction } from "@/types/database";
+import { buildInsights, cashflow, lastSevenDays, monthMetrics, recurringPayments } from "@/lib/metrics";
+import { findMerchantRule, rulesConflict } from "@/lib/pipeline/reconcile";
+import { istMonthKey, monthLabel, shiftMonth } from "@/lib/time";
+import type { Budget, GmailConnection, MerchantRuleRow, SyncRun, Transaction } from "@/types/database";
+
+// The sample data stops here, so demo mode treats it as today's month.
+const DEMO_MONTH = "2026-12";
+const PAGE_SIZE = 1000;
+const SYNC_POLL_MS = 4000;
+const SYNC_START_TIMEOUT_MS = 60_000;
+const SYNC_TIMEOUT_MS = 30 * 60_000;
+
+const TRIGGER_LABELS: Record<string, string> = {
+  manual_trigger: "Manual sync",
+  inngest_cron: "Nightly sync",
+};
 
 const DEMO = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
 
 const NOTICES: Record<string, string> = {
-  connected: "Gmail connected — first sync is running in the background. Refresh in a minute.",
+  connected: "Gmail connected — first sync is running in the background. New transactions show up as they are read.",
   login_required: "Sign in first, then connect Gmail.",
   missing_refresh_token: "Google didn't return a refresh token. Remove PaisaFlow at myaccount.google.com/permissions and connect again.",
   save_failed: "Couldn't save the Gmail connection. Try again.",
@@ -29,7 +45,8 @@ const NOTICES: Record<string, string> = {
   login_failed: "That sign-in link is invalid or expired. Request a new one.",
 };
 
-type ActiveTab = "overview" | "transactions" | "pipeline";
+const TAB_IDS = ["overview", "transactions", "budgets", "pipeline"] as const;
+type ActiveTab = (typeof TAB_IDS)[number];
 
 const PIPELINE_STAGES = [
   { step: 1, title: "Connect Gmail", desc: "Read-only OAuth2" },
@@ -48,7 +65,8 @@ export function ExpenseApp() {
   const live = !!supabase;
   const [userEmail, setUserEmail] = React.useState<string | null>(null);
   const [authChecked, setAuthChecked] = React.useState(!live);
-  const [gmailEmail, setGmailEmail] = React.useState<string | null>(null);
+  const [gmail, setGmail] = React.useState<GmailConnection | null>(null);
+  const [rules, setRules] = React.useState<MerchantRuleRow[]>([]);
   const [budgets, setBudgets] = React.useState<Budget[]>(live ? [] : INITIAL_BUDGETS);
   const [transactions, setTransactions] = React.useState<Transaction[]>(
     live ? [] : INITIAL_TRANSACTIONS
@@ -58,25 +76,52 @@ export function ExpenseApp() {
 
   const loadData = React.useCallback(async () => {
     if (!supabase) return;
-    const [tx, runs, bud, conn] = await Promise.all([
-      supabase.from("transactions").select("*").order("occurred_at", { ascending: false }),
-      supabase.from("sync_runs").select("*").order("started_at", { ascending: false }).limit(10),
-      supabase.from("budgets").select("*"),
-      supabase.from("gmail_connections").select("google_email").maybeSingle(),
-    ]);
-    setTransactions((tx.data as Transaction[]) || []);
-    setSyncRuns((runs.data as SyncRun[]) || []);
-    setBudgets((bud.data as Budget[]) || []);
-    setGmailEmail(conn.data?.google_email ?? null);
-    setDataLoaded(true);
+
+    const loadTransactions = async () => {
+      // Supabase returns at most 1,000 rows a request.
+      const all: Transaction[] = [];
+      for (;;) {
+        const { data, error } = await supabase
+          .from("transactions")
+          .select("*")
+          .order("occurred_at", { ascending: false })
+          .order("id")
+          .range(all.length, all.length + PAGE_SIZE - 1);
+        if (error) throw new Error(error.message);
+        all.push(...(data as Transaction[]));
+        if (data.length < PAGE_SIZE) return all;
+      }
+    };
+
+    try {
+      const [tx, runs, bud, rul, conn] = await Promise.all([
+        loadTransactions(),
+        supabase.from("sync_runs").select("*").order("started_at", { ascending: false }).limit(10),
+        supabase.from("budgets").select("*").order("category_name"),
+        supabase.from("merchant_rules").select("*").order("match_pattern"),
+        supabase
+          .from("gmail_connections")
+          .select("google_email, sync_status, last_error")
+          .maybeSingle(),
+      ]);
+      const failed = [runs, bud, rul, conn].find((q) => q.error);
+      if (failed?.error) throw new Error(failed.error.message);
+      setTransactions(tx);
+      setSyncRuns((runs.data as SyncRun[]) || []);
+      setBudgets((bud.data as Budget[]) || []);
+      setRules((rul.data as MerchantRuleRow[]) || []);
+      setGmail((conn.data as GmailConnection | null) ?? null);
+    } catch (err) {
+      setSyncToast(`Couldn't load your ledger: ${err instanceof Error ? err.message : "unknown error"}`);
+    } finally {
+      setDataLoaded(true);
+    }
   }, [supabase]);
 
   React.useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const q = params.get("tab");
-    if (q === "overview" || q === "transactions" || q === "pipeline") {
-      setTab(q);
-    }
+    if (TAB_IDS.includes(q as ActiveTab)) setTab(q as ActiveTab);
     const notice = params.get("error") || (params.get("connected") ? "connected" : null);
     if (notice) setSyncToast(NOTICES[notice] || notice);
 
@@ -84,8 +129,11 @@ export function ExpenseApp() {
     supabase.auth.getUser().then(({ data }) => {
       setUserEmail(data.user?.email ?? null);
       setAuthChecked(true);
-      if (data.user) loadData();
+      if (!data.user) return;
+      loadData();
+      if (params.get("connected")) watchSync();
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [supabase, loadData]);
   const [isSyncing, setIsSyncing] = React.useState(false);
   const [syncToast, setSyncToast] = React.useState<string | null>(null);
@@ -102,79 +150,79 @@ export function ExpenseApp() {
   const [testResult, setTestResult] = React.useState<string | null>(null);
   const [testingParser, setTestingParser] = React.useState(false);
 
+  const currentMonth = live ? istMonthKey(new Date()) : DEMO_MONTH;
+  const [month, setMonth] = React.useState(currentMonth);
+  const isCurrentMonth = month === currentMonth;
+
   const metrics = React.useMemo(() => {
-    const thisMonth = live ? new Date().toISOString().slice(0, 7) : "2026-12";
-    const decTx = transactions.filter((t) => t.occurred_at.startsWith(thisMonth));
-    const grossExpense = decTx
-      .filter((t) => t.classification === "expense")
-      .reduce((s, t) => s + t.amount, 0);
-    const refunds = decTx
-      .filter((t) => t.classification === "refund")
-      .reduce((s, t) => s + t.amount, 0);
-    const income = decTx
-      .filter((t) => t.classification === "income")
-      .reduce((s, t) => s + t.amount, 0);
-    const investments = decTx
-      .filter((t) => t.classification === "investment")
-      .reduce((s, t) => s + t.amount, 0);
-    const needsReview = transactions.filter((t) => t.review_status === "needs_review").length;
-
-    const categoryMap = new Map<string, number>();
-    decTx
-      .filter((t) => t.classification === "expense")
-      .forEach((t) => {
-        categoryMap.set(t.category_name, (categoryMap.get(t.category_name) || 0) + t.amount);
-      });
-
-    const categoryBreakdown = Array.from(categoryMap.entries())
-      .map(([name, value]) => ({ name, value }))
-      .sort((a, b) => b.value - a.value);
-
-    const recurring = transactions.filter((t) => t.is_recurring && t.direction === "debit");
-
-    let cashflow = MONTHLY_CASHFLOW;
-    let dailyTrend = DAILY_SPEND_TREND;
-    if (live) {
-      const now = new Date();
-      cashflow = Array.from({ length: 6 }, (_, i) => {
-        const d = new Date(now.getFullYear(), now.getMonth() - 5 + i, 1);
-        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-        const sum = (c: Transaction["classification"]) =>
-          transactions
-            .filter((t) => t.classification === c && t.occurred_at.startsWith(key))
-            .reduce((s, t) => s + t.amount, 0);
-        return {
-          month: d.toLocaleString("en-IN", { month: "short" }),
-          income: sum("income"),
-          expense: Math.max(0, sum("expense") - sum("refund")),
-          investment: sum("investment"),
-        };
-      });
-      dailyTrend = Array.from({ length: 7 }, (_, i) => {
-        const d = new Date(now.getTime() - (6 - i) * 86400000);
-        const key = d.toISOString().slice(0, 10);
-        return {
-          day: d.toLocaleString("en-IN", { day: "2-digit", month: "short" }),
-          amount: transactions
-            .filter((t) => t.classification === "expense" && t.occurred_at.startsWith(key))
-            .reduce((s, t) => s + t.amount, 0),
-        };
-      });
-    }
-
+    const useSampleCharts = !live && isCurrentMonth;
     return {
-      cashflow,
-      dailyTrend,
-      netExpense: Math.max(0, grossExpense - refunds),
-      grossExpense,
-      refunds,
-      income,
-      investments,
-      needsReview,
-      categoryBreakdown,
-      recurring,
+      ...monthMetrics(transactions, month),
+      cashflow: useSampleCharts ? MONTHLY_CASHFLOW : cashflow(transactions, month),
+      dailyTrend: live ? lastSevenDays(transactions) : DAILY_SPEND_TREND,
+      recurring: recurringPayments(transactions),
+      insights: buildInsights(transactions, budgets, month),
+      needsReview: transactions.filter((t) => t.review_status === "needs_review").length,
+      firstMonth: transactions.reduce(
+        (min, t) => (istMonthKey(t.occurred_at) < min ? istMonthKey(t.occurred_at) : min),
+        currentMonth
+      ),
     };
-  }, [transactions, live]);
+  }, [transactions, budgets, month, live, isCurrentMonth, currentMonth]);
+
+  // Follows the background sync and shows its progress until it ends.
+  const watching = React.useRef(false);
+  const watchSync = async () => {
+    if (!supabase || watching.current) return;
+    watching.current = true;
+    setIsSyncing(true);
+    const since = Date.now();
+    // A run that was already going counts too, hence the look back.
+    const earliest = new Date(since - SYNC_TIMEOUT_MS).toISOString();
+    let runId: string | null = null;
+    try {
+      while (Date.now() - since < SYNC_TIMEOUT_MS) {
+        await new Promise((r) => setTimeout(r, SYNC_POLL_MS));
+        const { data } = await supabase
+          .from("sync_runs")
+          .select("*")
+          .gte("started_at", earliest)
+          .order("started_at", { ascending: false })
+          .limit(1);
+        const latest = data?.[0] as SyncRun | undefined;
+        const isNew =
+          latest &&
+          (latest.id === runId ||
+            latest.status === "running" ||
+            new Date(latest.started_at).getTime() > since - 15_000);
+        if (!latest || !isNew) {
+          if (Date.now() - since > SYNC_START_TIMEOUT_MS) {
+            setSyncToast("The sync hasn't started. Check that the app is synced in your Inngest dashboard.");
+            return;
+          }
+          continue;
+        }
+        runId = latest.id;
+        if (latest.status === "running") {
+          setSyncToast(
+            `Syncing: ${latest.emails_scanned} emails read, ${latest.transactions_created} transactions added so far.`
+          );
+          continue;
+        }
+        await loadData();
+        const added = `${latest.transactions_created} transactions added from ${latest.emails_scanned} emails.`;
+        setSyncToast(
+          latest.status === "completed"
+            ? `Sync complete: ${added}${latest.error_message ? ` Note: ${latest.error_message}.` : ""}`
+            : `Sync stopped: ${latest.error_message || "unknown error"}. ${added}`
+        );
+        return;
+      }
+    } finally {
+      watching.current = false;
+      setIsSyncing(false);
+    }
+  };
 
   const handleSyncNow = async () => {
     setIsSyncing(true);
@@ -183,10 +231,14 @@ export function ExpenseApp() {
       const res = await fetch("/api/sync", { method: "POST" });
       const data = await res.json();
       if (live) {
+        if (!res.ok) {
+          setSyncToast(data.error || "Sync failed.");
+          return;
+        }
         setSyncToast(
-          res.ok ? "Sync queued — new transactions appear here in about a minute." : data.error || "Sync failed."
+          data.alreadyRunning ? "A sync is already running." : "Sync started. Emails are read one every few seconds."
         );
-        setTimeout(loadData, 45000);
+        await watchSync();
         return;
       }
       setSyncRuns((prev) => [
@@ -203,9 +255,9 @@ export function ExpenseApp() {
         },
         ...prev,
       ]);
-      setSyncToast("Sync complete — 12 bank emails scanned, duplicates skipped automatically.");
+      setSyncToast("Demo sync complete. Sample data only.");
     } catch {
-      setSyncToast("Sync queued via Inngest background worker.");
+      setSyncToast("Couldn't start the sync. Check your connection and try again.");
     } finally {
       setIsSyncing(false);
     }
@@ -230,14 +282,94 @@ export function ExpenseApp() {
     }
   };
 
-  const handleSaveTransaction = async (saved: Transaction) => {
+  const currentUserId = async () => (await supabase?.auth.getUser())?.data.user?.id;
+
+  /** Updates rows in Supabase, then on screen. Returns false if it couldn't be saved. */
+  const updateTransactions = async (ids: string[], fields: Partial<Transaction>) => {
+    if (supabase) {
+      for (let i = 0; i < ids.length; i += 100) {
+        const { error } = await supabase
+          .from("transactions")
+          .update({ ...fields, updated_at: new Date().toISOString() })
+          .in("id", ids.slice(i, i + 100));
+        if (error) {
+          setSyncToast(`Couldn't update: ${error.message}`);
+          return false;
+        }
+      }
+    }
+    const changed = new Set(ids);
+    setTransactions((prev) => prev.map((t) => (changed.has(t.id) ? { ...t, ...fields } : t)));
+    return true;
+  };
+
+  const handleSaveRule = async (rule: Omit<MerchantRuleRow, "id">): Promise<boolean> => {
+    const existing = rules.find((r) => rulesConflict(r, rule));
+    let saved: MerchantRuleRow = { ...rule, id: existing?.id ?? `rule-${Date.now()}` };
+    if (supabase) {
+      const query = existing
+        ? supabase.from("merchant_rules").update(rule).eq("id", existing.id)
+        : supabase.from("merchant_rules").insert({ ...rule, user_id: await currentUserId() });
+      const { data, error } = await query.select().single();
+      if (error) {
+        setSyncToast(`Couldn't save the rule: ${error.message}`);
+        return false;
+      }
+      saved = data as MerchantRuleRow;
+    }
+    setRules((prev) => [...prev.filter((r) => r.id !== saved.id), saved]);
+    return true;
+  };
+
+  const handleDeleteRule = async (id: string) => {
+    if (supabase) {
+      const { error } = await supabase.from("merchant_rules").delete().eq("id", id);
+      if (error) return setSyncToast(`Couldn't delete the rule: ${error.message}`);
+    }
+    setRules((prev) => prev.filter((r) => r.id !== id));
+  };
+
+  const handleSaveBudget = async (budget: Omit<Budget, "id">): Promise<boolean> => {
+    let saved: Budget = { ...budget, id: `b-${budget.category_name}` };
+    if (supabase) {
+      const { data, error } = await supabase
+        .from("budgets")
+        .upsert(
+          { ...budget, user_id: await currentUserId() },
+          { onConflict: "user_id,category_name" }
+        )
+        .select()
+        .single();
+      if (error) {
+        setSyncToast(`Couldn't save the budget: ${error.message}`);
+        return false;
+      }
+      saved = data as Budget;
+    }
+    setBudgets((prev) =>
+      [...prev.filter((b) => b.category_name !== saved.category_name), saved].sort((a, b) =>
+        a.category_name.localeCompare(b.category_name)
+      )
+    );
+    return true;
+  };
+
+  const handleDeleteBudget = async (id: string) => {
+    if (supabase) {
+      const { error } = await supabase.from("budgets").delete().eq("id", id);
+      if (error) return setSyncToast(`Couldn't delete the budget: ${error.message}`);
+    }
+    setBudgets((prev) => prev.filter((b) => b.id !== id));
+  };
+
+  const handleSaveTransaction = async (tx: Transaction, rememberMerchant: boolean) => {
+    let saved = tx;
     if (supabase) {
       const isNew = saved.id.startsWith("tx-manual-");
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
       const { id, user_id, ...fields } = saved;
-      const { data: user } = await supabase.auth.getUser();
       const query = isNew
-        ? supabase.from("transactions").insert({ ...fields, user_id: user.user?.id })
+        ? supabase.from("transactions").insert({ ...fields, user_id: await currentUserId() })
         : supabase.from("transactions").update(fields).eq("id", id);
       const { data, error } = await query.select().single();
       if (error || !data) {
@@ -250,21 +382,34 @@ export function ExpenseApp() {
       const exists = prev.some((t) => t.id === saved.id);
       return exists ? prev.map((t) => (t.id === saved.id ? saved : t)) : [saved, ...prev];
     });
-  };
 
-  const handleApproveTransaction = async (id: string) => {
-    if (supabase) {
-      const { error } = await supabase
-        .from("transactions")
-        .update({ review_status: "reviewed" })
-        .eq("id", id);
-      if (error) {
-        setSyncToast(`Couldn't approve: ${error.message}`);
-        return;
-      }
+    if (!rememberMerchant) return;
+    const rule = {
+      match_pattern: saved.merchant.trim().toLowerCase(),
+      assigned_category: saved.category_name,
+      assigned_classification: saved.classification,
+      is_recurring: saved.is_recurring,
+    };
+    if (!(await handleSaveRule(rule))) return;
+    const others = transactions
+      .filter(
+        (t) =>
+          t.id !== saved.id &&
+          (t.review_status === "needs_review" || t.review_status === "auto_approved") &&
+          findMerchantRule(t.merchant, t.direction, [rule])
+      )
+      .map((t) => t.id);
+    if (others.length) {
+      const ok = await updateTransactions(others, {
+        category_name: rule.assigned_category,
+        classification: rule.assigned_classification,
+        review_status: "reviewed",
+      });
+      if (!ok) return;
     }
-    setTransactions((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, review_status: "reviewed" } : t))
+    setSyncToast(
+      `Saved. ${saved.merchant} will go to ${rule.assigned_category} from now on` +
+        (others.length ? `, and ${others.length} earlier ${others.length === 1 ? "transaction was" : "transactions were"} updated.` : ".")
     );
   };
 
@@ -278,6 +423,7 @@ export function ExpenseApp() {
   const tabs = [
     { id: "overview" as const, label: "Overview & Charts" },
     { id: "transactions" as const, label: `Transactions (${transactions.length})` },
+    { id: "budgets" as const, label: "Budgets & Rules" },
     { id: "pipeline" as const, label: "Email Pipeline & Sync" },
   ];
   const cashflowMax = Math.max(
@@ -381,6 +527,24 @@ export function ExpenseApp() {
           </div>
         )}
 
+        {gmail?.sync_status === "error" && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-inner border border-owed/40 bg-owed/10 px-4 py-3 text-sm"
+          >
+            <span className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 text-owed" aria-hidden="true" />
+              Syncing has stopped because Gmail access expired. Reconnect and it picks up where it left off.
+            </span>
+            <Button size="sm" asChild>
+              <a href="/api/gmail/connect">
+                <Mail className="h-4 w-4" aria-hidden="true" />
+                Reconnect Gmail
+              </a>
+            </Button>
+          </div>
+        )}
+
         {!dataLoaded && (
           <p className="py-16 text-center text-sm text-muted-foreground" role="status">
             Loading your ledger…
@@ -390,11 +554,56 @@ export function ExpenseApp() {
         {/* TAB 1: OVERVIEW */}
         {dataLoaded && tab === "overview" && (
           <div className="space-y-6">
+            <div className="flex items-center gap-2">
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label="Previous month"
+                disabled={month <= metrics.firstMonth}
+                onClick={() => setMonth(shiftMonth(month, -1))}
+              >
+                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+              </Button>
+              <h2 className="min-w-36 text-center font-display text-base font-medium" aria-live="polite">
+                {monthLabel(month)}
+              </h2>
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label="Next month"
+                disabled={isCurrentMonth}
+                onClick={() => setMonth(shiftMonth(month, 1))}
+              >
+                <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            </div>
+
+            {metrics.insights.length > 0 && (
+              <Card>
+                <CardHeader>
+                  <CardTitle>Worth a look</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <ul className="divide-y divide-light/[0.07]">
+                    {metrics.insights.slice(0, 6).map((i) => (
+                      <li key={i.id} className="flex items-start gap-3 py-2.5 text-sm">
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-owed" aria-hidden="true" />
+                        <div className="min-w-0">
+                          <div className="font-medium">{i.title}</div>
+                          <div className="num text-muted-foreground">{i.detail}</div>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </CardContent>
+              </Card>
+            )}
+
             {/* One ruled tally, not a row of stat tiles */}
             <Card>
               <dl className="grid divide-y divide-rule lg:grid-cols-[minmax(0,1.5fr)_repeat(3,minmax(0,1fr))] lg:divide-x lg:divide-y-0">
                 <div className="p-6">
-                  <dt className="text-sm text-muted-foreground">Net Spend (This Month)</dt>
+                  <dt className="text-sm text-muted-foreground">Net Spend</dt>
                   <dd className="num mt-2 font-display text-[2.5rem] font-medium leading-none tracking-[var(--tracking-display)]">
                     {formatINR(metrics.netExpense)}
                   </dd>
@@ -554,7 +763,9 @@ export function ExpenseApp() {
                 </CardHeader>
                 <CardContent className="space-y-4">
                   {budgets.length === 0 && (
-                    <p className="text-sm text-muted-foreground">No budgets set yet.</p>
+                    <Button variant="outline" size="sm" onClick={() => setTab("budgets")}>
+                      Set a budget
+                    </Button>
                   )}
                   {budgets.map((b) => {
                     const spent =
@@ -621,7 +832,7 @@ export function ExpenseApp() {
         {dataLoaded && tab === "transactions" && (
           <Card>
             <CardHeader>
-              <CardTitle>All Transactions (TanStack Table)</CardTitle>
+              <CardTitle>All Transactions</CardTitle>
               <CardDescription>
                 Filter by classification, search UTR/merchant, sort columns, and approve AI-flagged rows
               </CardDescription>
@@ -633,13 +844,26 @@ export function ExpenseApp() {
                   setEditingTx(tx);
                   setDialogOpen(true);
                 }}
-                onApprove={handleApproveTransaction}
+                onApprove={(ids) => updateTransactions(ids, { review_status: "reviewed" })}
+                onIgnore={(id) => updateTransactions([id], { review_status: "ignored" })}
               />
             </CardContent>
           </Card>
         )}
 
-        {/* TAB 3: EMAIL-TO-TRANSACTION PIPELINE */}
+        {/* TAB 3: BUDGETS & RULES */}
+        {dataLoaded && tab === "budgets" && (
+          <BudgetsRules
+            budgets={budgets}
+            rules={rules}
+            onSaveBudget={handleSaveBudget}
+            onDeleteBudget={handleDeleteBudget}
+            onSaveRule={handleSaveRule}
+            onDeleteRule={handleDeleteRule}
+          />
+        )}
+
+        {/* TAB 4: EMAIL-TO-TRANSACTION PIPELINE */}
         {dataLoaded && tab === "pipeline" && (
           <div className="space-y-6">
             <Card>
@@ -653,7 +877,7 @@ export function ExpenseApp() {
                 <Button size="sm" variant="outline" asChild>
                   <a href="/api/gmail/connect">
                     <Mail className="h-4 w-4" aria-hidden="true" />
-                    {gmailEmail ? `Connected: ${gmailEmail}, reconnect` : "Connect Gmail (Read-Only OAuth)"}
+                    {gmail ? `${gmail.sync_status === "error" ? "Expired" : "Connected"}: ${gmail.google_email}, reconnect` : "Connect Gmail (Read-Only OAuth)"}
                   </a>
                 </Button>
               </CardHeader>
@@ -676,9 +900,9 @@ export function ExpenseApp() {
               {/* Signature: the sync log as an account list */}
               <Card className="lg:order-2">
                 <CardHeader>
-                  <CardTitle>Recent Inngest Background Sync Runs</CardTitle>
+                  <CardTitle>Recent Syncs</CardTitle>
                   <CardDescription>
-                    Audit log of scanned emails, created rows, and skipped duplicates
+                    Emails read, transactions added and duplicates skipped
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -693,7 +917,7 @@ export function ExpenseApp() {
                         <li key={run.id} className="flex items-start justify-between gap-4 py-3">
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                              <span className="font-medium">{run.trigger_source}</span>
+                              <span className="font-medium">{TRIGGER_LABELS[run.trigger_source] ?? run.trigger_source}</span>
                               <span
                                 className={`inline-flex items-center gap-1 capitalize ${
                                   done ? "text-signal" : "text-owed"
@@ -708,9 +932,16 @@ export function ExpenseApp() {
                               <span>Added {run.transactions_created}</span>
                               <span>Skipped {run.duplicates_skipped} dupes</span>
                             </div>
+                            {run.error_message && (
+                              <p className="mt-1 line-clamp-2 break-words text-sm text-owed" title={run.error_message}>
+                                {run.error_message}
+                              </p>
+                            )}
                           </div>
                           <span className="num shrink-0 text-sm text-muted-foreground">
-                            {new Date(run.started_at).toLocaleTimeString("en-IN", {
+                            {new Date(run.started_at).toLocaleString("en-IN", {
+                              day: "2-digit",
+                              month: "short",
                               hour: "2-digit",
                               minute: "2-digit",
                             })}

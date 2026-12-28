@@ -14,6 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CATEGORY_COLORS } from "@/lib/demo-data";
+import { istDateKey } from "@/lib/time";
 import type { Transaction } from "@/types/database";
 
 const TransactionFormSchema = z.object({
@@ -32,7 +33,7 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   editingTx?: Transaction | null;
-  onSave: (tx: Transaction) => void;
+  onSave: (tx: Transaction, rememberMerchant: boolean) => void;
 }
 
 export function TransactionDialog({ open, onOpenChange, editingTx, onSave }: Props) {
@@ -41,6 +42,7 @@ export function TransactionDialog({ open, onOpenChange, editingTx, onSave }: Pro
     handleSubmit,
     reset,
     formState: { errors },
+    watch,
   } = useForm<TransactionFormValues>({
     resolver: zodResolver(TransactionFormSchema),
     defaultValues: {
@@ -49,12 +51,16 @@ export function TransactionDialog({ open, onOpenChange, editingTx, onSave }: Pro
       classification: "expense",
       category_name: "Food & Dining",
       payment_mode: "UPI",
-      occurred_at: new Date().toISOString().slice(0, 10),
+      occurred_at: istDateKey(new Date()),
       notes: "",
     },
   });
 
+  const [remember, setRemember] = React.useState(false);
+  const merchant = watch("merchant");
+
   React.useEffect(() => {
+    setRemember(false);
     if (editingTx) {
       reset({
         merchant: editingTx.merchant,
@@ -62,7 +68,7 @@ export function TransactionDialog({ open, onOpenChange, editingTx, onSave }: Pro
         classification: editingTx.classification,
         category_name: editingTx.category_name,
         payment_mode: editingTx.payment_mode,
-        occurred_at: editingTx.occurred_at.slice(0, 10),
+        occurred_at: istDateKey(editingTx.occurred_at),
         notes: editingTx.notes || "",
       });
     } else {
@@ -72,17 +78,25 @@ export function TransactionDialog({ open, onOpenChange, editingTx, onSave }: Pro
         classification: "expense",
         category_name: "Food & Dining",
         payment_mode: "Cash",
-        occurred_at: new Date().toISOString().slice(0, 10),
+        occurred_at: istDateKey(new Date()),
         notes: "",
       });
     }
   }, [editingTx, open, reset]);
 
   const onSubmit = (values: TransactionFormValues) => {
-    const direction =
+    const inferred: Transaction["direction"] =
       values.classification === "income" || values.classification === "refund"
         ? "credit"
         : "debit";
+    // A transfer can go either way, so keep what the bank said.
+    const direction =
+      editingTx && values.classification === "transfer" ? editingTx.direction : inferred;
+    // Keep the original time unless the date itself was changed.
+    const occurredAt =
+      editingTx && istDateKey(editingTx.occurred_at) === values.occurred_at
+        ? editingTx.occurred_at
+        : new Date(`${values.occurred_at}T12:00:00+05:30`).toISOString();
 
     const saved: Transaction = {
       ...(editingTx || {
@@ -99,11 +113,11 @@ export function TransactionDialog({ open, onOpenChange, editingTx, onSave }: Pro
       direction,
       category_name: values.category_name,
       payment_mode: values.payment_mode,
-      occurred_at: new Date(`${values.occurred_at}T12:00:00.000Z`).toISOString(),
+      occurred_at: occurredAt,
       review_status: "reviewed",
       notes: values.notes || null,
     };
-    onSave(saved);
+    onSave(saved, remember);
     onOpenChange(false);
   };
 
@@ -203,6 +217,23 @@ export function TransactionDialog({ open, onOpenChange, editingTx, onSave }: Pro
               </label>
               <Input placeholder="Split with friends, invoice #, etc." {...register("notes")} />
             </div>
+
+            {(merchant ?? "").trim().length >= 3 && (
+              <label className="col-span-2 flex items-start gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-accent)]"
+                  checked={remember}
+                  onChange={(e) => setRemember(e.target.checked)}
+                />
+                <span>
+                  Always use this category and type for {merchant.trim()}
+                  <span className="block text-xs text-muted-foreground">
+                    Also updates their other transactions you haven&apos;t reviewed
+                  </span>
+                </span>
+              </label>
+            )}
           </div>
 
           <div className="flex justify-end gap-2 pt-2">

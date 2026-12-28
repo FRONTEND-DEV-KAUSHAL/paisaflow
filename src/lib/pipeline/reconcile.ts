@@ -33,6 +33,15 @@ const DIRECTION_OF: Record<TransactionClassification, "debit" | "credit" | null>
   transfer: null, // goes both ways
 };
 
+/** Two rules for the same name conflict unless one is for money in and the other for money out. */
+export function rulesConflict(a: MerchantRule, b: MerchantRule): boolean {
+  const [x, y] = [DIRECTION_OF[a.assigned_classification], DIRECTION_OF[b.assigned_classification]];
+  return (
+    a.match_pattern.trim().toLowerCase() === b.match_pattern.trim().toLowerCase() &&
+    (!x || !y || x === y)
+  );
+}
+
 /** The most specific rule for this merchant that also fits the money's direction. */
 export function findMerchantRule<T extends MerchantRule>(
   merchant: string,
