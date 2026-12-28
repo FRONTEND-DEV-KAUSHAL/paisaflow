@@ -39,6 +39,8 @@ export async function GET(request: NextRequest) {
         refresh_token_encrypted: encryptToken(tokens.refresh_token),
         token_expires_at: new Date(tokens.expiry_date || Date.now() + 3600 * 1000).toISOString(),
         sync_status: "connected",
+        last_error: null,
+        updated_at: new Date().toISOString(),
       },
       { onConflict: "user_id" }
     );

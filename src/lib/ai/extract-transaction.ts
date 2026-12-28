@@ -2,6 +2,7 @@ import { generateObject } from "ai";
 import { google } from "@ai-sdk/google";
 import { z } from "zod";
 import type { ParsedEmail } from "../gmail/parser";
+import { isRateLimitError } from "./rate-limit";
 
 export const ExtractedTransactionSchema = z.object({
   is_financial_transaction: z
@@ -20,7 +21,7 @@ export const ExtractedTransactionSchema = z.object({
     .enum(["UPI", "Credit Card", "Debit Card", "NetBanking", "IMPS/NEFT", "Auto-Debit", "Cash"])
     .nullable(),
   bank_name: z.string().nullable(),
-  account_last4: z.string().max(4).nullable(),
+  account_last4: z.string().nullable(),
   reference_number: z.string().nullable(),
   occurred_at: z.string().nullable(),
   is_recurring: z.boolean().default(false),
@@ -39,6 +40,8 @@ Rules:
   * "refund": merchant refund, UPI reversal, cashback credit
   * "investment": mutual fund SIP, Groww/Zerodha/NSE/BSE/PPF/NPS/stock purchase
   * "transfer": self-transfer between user's own accounts or credit card bill payment
+- occurred_at: ISO 8601 with the +05:30 offset. Include the time when the email states one, otherwise give the date only.
+- account_last4: only the last 4 digits.
 - Extract UTR / RRN / Reference number if present for deduplication.
 - Suggest one clean category from: Food & Dining, Groceries, Transport & Fuel, Bills & Utilities, Shopping, Subscriptions, Health, Salary, Freelance & Bonus, Refund, SIP & Investments, Self Transfer, Uncategorized.`;
 
@@ -190,6 +193,8 @@ export async function extractTransactionFromEmail(
       const { object } = await generateObject({
         model: google(modelId),
         schema: ExtractedTransactionSchema,
+        // The sync retries with the right delay. Retrying here as well only burns quota.
+        maxRetries: 0,
         system: EXTRACTION_SYSTEM_PROMPT,
         prompt: [
           `Sender: ${email.sender}`,
@@ -200,6 +205,8 @@ export async function extractTransactionFromEmail(
       });
       return object;
     } catch (err) {
+      // Another model won't help here, and the extra calls make the limit worse.
+      if (isRateLimitError(err)) throw err;
       lastError = err;
     }
   }
