@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { cashBalance, countAdjustment } from "../src/lib/ledger/cash";
 import { guessCategory } from "../src/lib/ledger/categorize";
-import { friendFields, friendTotals, matchPerson, suggestFriends } from "../src/lib/ledger/people";
+import { friendFields, friendTotals, matchPerson, suggestFriends, usualFields } from "../src/lib/ledger/people";
 import { reconcileTransaction } from "../src/lib/pipeline/reconcile";
 import { isFromTelegram, webhookSecret } from "../src/lib/telegram/api";
 import { findFriends } from "../src/lib/telegram/handle";
@@ -94,6 +94,9 @@ assert.deepEqual(
   { lent: 1000, given: 700, cameBack: 300, balance: 500 }
 );
 assert.equal(friendFields("gift", "credit").classification, "transfer", "money from a friend is never income or spending");
+
+assert.equal(usualFields("ask", "debit"), null);
+assert.equal(usualFields("ask", "credit")?.classification, "transfer");
 
 const counted = [{ id: "c", amount: 1000, counted_at: "2026-12-10T00:00:00.000Z" }];
 const cash = { payment_mode: "Cash" };

@@ -32,7 +32,9 @@ export function friendFields(
     : { classification: "transfer", category_name: LENT_CATEGORY };
 }
 
+/** Null means the user decides. Only money going out needs that: money from a friend is never income. */
 export function usualFields(usual: PersonUsual, direction: Transaction["direction"]) {
+  if (direction === "credit") return friendFields("loan", "credit");
   return usual === "ask" ? null : friendFields(usual, direction);
 }
 

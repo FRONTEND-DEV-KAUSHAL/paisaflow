@@ -131,7 +131,13 @@ export function ExpenseApp() {
     const q = params.get("tab");
     if (TAB_IDS.includes(q as ActiveTab)) setTab(q as ActiveTab);
     const notice = params.get("error") || (params.get("connected") ? "connected" : null);
-    if (notice) setSyncToast(NOTICES[notice] || notice);
+    if (notice) {
+      setSyncToast(NOTICES[notice] || notice);
+      // One-time message: left in the address, every refresh would claim that a sync is running.
+      params.delete("error");
+      params.delete("connected");
+      window.history.replaceState(null, "", `${window.location.pathname}${params.size ? `?${params}` : ""}`);
+    }
 
     if (!supabase) return;
     supabase.auth.getUser().then(({ data }) => {
@@ -139,7 +145,7 @@ export function ExpenseApp() {
       setAuthChecked(true);
       if (!data.user) return;
       loadData();
-      if (params.get("connected")) watchSync();
+      if (notice === "connected") watchSync();
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [supabase, loadData]);
