@@ -25,6 +25,40 @@ export interface ReconciledTransaction {
   review_status: ReviewStatus;
 }
 
+const DIRECTION_OF: Record<TransactionClassification, "debit" | "credit" | null> = {
+  expense: "debit",
+  investment: "debit",
+  income: "credit",
+  refund: "credit",
+  transfer: null, // goes both ways
+};
+
+/** Two rules for the same name conflict unless one is for money in and the other for money out. */
+export function rulesConflict(a: MerchantRule, b: MerchantRule): boolean {
+  const [x, y] = [DIRECTION_OF[a.assigned_classification], DIRECTION_OF[b.assigned_classification]];
+  return (
+    a.match_pattern.trim().toLowerCase() === b.match_pattern.trim().toLowerCase() &&
+    (!x || !y || x === y)
+  );
+}
+
+/** The most specific rule for this merchant that also fits the money's direction. */
+export function findMerchantRule<T extends MerchantRule>(
+  merchant: string,
+  direction: "debit" | "credit",
+  rules: T[]
+): T | undefined {
+  const name = merchant.toLowerCase();
+  return rules
+    .filter((r) => {
+      const pattern = r.match_pattern.trim().toLowerCase();
+      const expected = DIRECTION_OF[r.assigned_classification];
+      // A rule for paying a friend must not turn money they send back into an expense.
+      return pattern && name.includes(pattern) && (!expected || expected === direction);
+    })
+    .sort((a, b) => b.match_pattern.trim().length - a.match_pattern.trim().length)[0];
+}
+
 export function reconcileTransaction(
   extracted: ExtractedTransaction,
   rules: MerchantRule[] = []
@@ -35,18 +69,17 @@ export function reconcileTransaction(
   let isRecurring = extracted.is_recurring;
 
   // Apply deterministic user rules first
-  const matchedRule = rules.find((r) =>
-    merchant.toLowerCase().includes(r.match_pattern.toLowerCase())
-  );
+  const matchedRule = findMerchantRule(merchant, extracted.direction || "debit", rules);
   if (matchedRule) {
     category = matchedRule.assigned_category;
     classification = matchedRule.assigned_classification;
     isRecurring = matchedRule.is_recurring;
   }
 
-  // Flag low-confidence or high-value uncategorized items for review
+  // Low confidence is mostly doubt about the category, which a user rule settles.
+  const minConfidence = matchedRule ? 0.6 : 0.85;
   const reviewStatus: ReviewStatus =
-    extracted.confidence_score < 0.85 ||
+    extracted.confidence_score < minConfidence ||
     category === "Uncategorized" ||
     (extracted.amount || 0) >= 50000
       ? "needs_review"
@@ -61,7 +94,7 @@ export function reconcileTransaction(
     category_name: category,
     payment_mode: extracted.payment_mode || "UPI",
     bank_name: extracted.bank_name,
-    account_last4: extracted.account_last4,
+    account_last4: extracted.account_last4?.replace(/\D/g, "").slice(-4) || null,
     reference_number: extracted.reference_number,
     occurred_at: extracted.occurred_at || new Date().toISOString(),
     is_recurring: isRecurring,

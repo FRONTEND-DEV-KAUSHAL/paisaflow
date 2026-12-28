@@ -57,3 +57,17 @@ export interface SyncRun {
   status: "running" | "completed" | "failed";
   error_message?: string | null;
 }
+
+export interface MerchantRuleRow {
+  id: string;
+  match_pattern: string;
+  assigned_category: string;
+  assigned_classification: TransactionClassification;
+  is_recurring: boolean;
+}
+
+export interface GmailConnection {
+  google_email: string;
+  sync_status: "connected" | "syncing" | "error" | "disconnected";
+  last_error: string | null;
+}

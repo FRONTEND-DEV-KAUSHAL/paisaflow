@@ -11,11 +11,12 @@ import {
   createColumnHelper,
   type SortingState,
 } from "@tanstack/react-table";
-import { ArrowUpDown, CheckCircle2, Pencil, Repeat, Search } from "lucide-react";
+import { ArrowUpDown, CheckCircle2, Download, EyeOff, Pencil, Repeat, Search, Undo2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CATEGORY_COLORS } from "@/lib/demo-data";
+import { downloadCsv } from "@/lib/csv";
 import { formatINR, formatShortDate } from "@/lib/utils";
 import type { Transaction, TransactionClassification } from "@/types/database";
 
@@ -24,7 +25,8 @@ const columnHelper = createColumnHelper<Transaction>();
 interface Props {
   data: Transaction[];
   onEdit: (tx: Transaction) => void;
-  onApprove: (id: string) => void;
+  onApprove: (ids: string[]) => void;
+  onIgnore: (id: string) => void;
 }
 
 const CLASSIFICATIONS: Array<{ label: string; value: "all" | TransactionClassification }> = [
@@ -36,7 +38,7 @@ const CLASSIFICATIONS: Array<{ label: string; value: "all" | TransactionClassifi
   { label: "Transfers", value: "transfer" },
 ];
 
-export function TransactionsTable({ data, onEdit, onApprove }: Props) {
+export function TransactionsTable({ data, onEdit, onApprove, onIgnore }: Props) {
   const [sorting, setSorting] = React.useState<SortingState>([
     { id: "occurred_at", desc: true },
   ]);
@@ -44,13 +46,16 @@ export function TransactionsTable({ data, onEdit, onApprove }: Props) {
   const [classFilter, setClassFilter] = React.useState<"all" | TransactionClassification>("all");
   const [onlyNeedsReview, setOnlyNeedsReview] = React.useState(false);
 
+  const [showIgnored, setShowIgnored] = React.useState(false);
+
   const filteredData = React.useMemo(() => {
     return data.filter((tx) => {
+      if ((tx.review_status === "ignored") !== showIgnored) return false;
       if (classFilter !== "all" && tx.classification !== classFilter) return false;
-      if (onlyNeedsReview && tx.review_status !== "needs_review") return false;
+      if (onlyNeedsReview && !showIgnored && tx.review_status !== "needs_review") return false;
       return true;
     });
-  }, [data, classFilter, onlyNeedsReview]);
+  }, [data, classFilter, onlyNeedsReview, showIgnored]);
 
   const columns = React.useMemo(
     () => [
@@ -162,6 +167,9 @@ export function TransactionsTable({ data, onEdit, onApprove }: Props) {
           if (status === "reviewed") {
             return <Badge variant="success">Reviewed</Badge>;
           }
+          if (status === "ignored") {
+            return <Badge variant="info">Ignored</Badge>;
+          }
           return <Badge variant="secondary">Auto</Badge>;
         },
       }),
@@ -177,21 +185,47 @@ export function TransactionsTable({ data, onEdit, onApprove }: Props) {
                   size="sm"
                   variant="ghost"
                   className="h-9 px-3 text-signal hover:bg-signal/10"
-                  onClick={() => onApprove(tx.id)}
+                  onClick={() => onApprove([tx.id])}
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   Approve
                 </Button>
               )}
-              <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => onEdit(tx)}>
-                <Pencil className="h-3.5 w-3.5" />
-              </Button>
+              {tx.review_status === "ignored" ? (
+                <Button size="sm" variant="ghost" className="h-9 px-3" onClick={() => onApprove([tx.id])}>
+                  <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Restore
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="h-7 w-7"
+                    aria-label={`Edit ${tx.merchant}`}
+                    title="Edit"
+                    onClick={() => onEdit(tx)}
+                  >
+                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Button>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="h-7 w-7 text-muted-foreground"
+                    aria-label={`Ignore ${tx.merchant}`}
+                    title="Ignore: leave out of all totals"
+                    onClick={() => onIgnore(tx.id)}
+                  >
+                    <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Button>
+                </>
+              )}
             </div>
           );
         },
       }),
     ],
-    [onApprove, onEdit]
+    [onApprove, onEdit, onIgnore]
   );
 
   const table = useReactTable({
@@ -206,6 +240,9 @@ export function TransactionsTable({ data, onEdit, onApprove }: Props) {
     getPaginationRowModel: getPaginationRowModel(),
     initialState: { pagination: { pageSize: 10 } },
   });
+
+  const matching = table.getSortedRowModel().rows.map((r) => r.original);
+  const toReview = matching.filter((t) => t.review_status === "needs_review");
 
   return (
     <div className="space-y-4">
@@ -243,7 +280,31 @@ export function TransactionsTable({ data, onEdit, onApprove }: Props) {
           >
             Needs Review
           </button>
+          <button
+            onClick={() => setShowIgnored((v) => !v)}
+            aria-pressed={showIgnored}
+            className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+              showIgnored
+                ? "border-signal/40 bg-signal/10 text-signal"
+                : "border-border bg-card text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            Ignored
+          </button>
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="outline" disabled={!matching.length} onClick={() => downloadCsv(matching)}>
+          <Download className="h-4 w-4" aria-hidden="true" />
+          Export CSV ({matching.length})
+        </Button>
+        {onlyNeedsReview && toReview.length > 1 && (
+          <Button size="sm" variant="outline" onClick={() => onApprove(toReview.map((t) => t.id))}>
+            <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+            Approve all {toReview.length}
+          </Button>
+        )}
       </div>
 
       <div className="overflow-x-auto rounded-xl border bg-card">
