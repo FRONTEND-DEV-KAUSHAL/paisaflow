@@ -33,7 +33,9 @@ Every UPI payment, card swipe, salary credit and SIP debit already lands in your
 - **CSV export** of whatever the table is showing, and an **Ignore** button for rows that should not count.
 - **Resumable sync.** Emails are read one at a time under Gemini's per-minute limit. If a run is cut off, the next one starts at the first email it missed.
 - **Dashboard.** Net spend for any month, 6-month cashflow, spending by category, the last 7 days, budgets and recurring payments. Works on phones too.
-- **Cash and manual entries** for anything that never sends an email.
+- **Friends.** See what you lent each person, what came back and what you gave for good. Pick someone you already pay by UPI and their past payments move over; new ones follow.
+- **Cash wallet.** Withdrawals add to it, cash spending reduces it. Count your cash now and then, and any gap is logged as untracked cash.
+- **Telegram bot (optional).** Send `chai 20`, `gave raj 1000`, `count 1400` or a photo of a bill. It also reminds you to count cash on Sundays, and warns you about budgets and expired Gmail access.
 - **Demo mode.** Run it with zero accounts or keys to try the whole UI on sample data.
 
 <div align="center">
@@ -62,7 +64,9 @@ flowchart LR
 | Merchant rules and classification | `src/lib/pipeline/reconcile.ts` |
 | Nightly job | `src/lib/inngest/functions.ts` |
 | Pacing, retries and resuming | `src/lib/sync/*` |
-| Database schema and RLS policies | `supabase/migrations/0001_init.sql` |
+| Friends and cash maths | `src/lib/ledger/*` |
+| Telegram bot | `src/lib/telegram/*`, `src/app/api/telegram/*` |
+| Database schema and RLS policies | `supabase/migrations/*` |
 
 ## Tech stack
 
@@ -98,12 +102,20 @@ npm test
 
 You need free accounts on Supabase, Google Cloud, Google AI Studio, Inngest and Vercel.
 
-1. **Supabase.** Create a project, then run `supabase/migrations/0001_init.sql` in the SQL Editor. Under Authentication, URL Configuration, set the Site URL to your domain and add `https://your-domain/**` as a redirect URL.
+1. **Supabase.** Create a project, then run the files in `supabase/migrations` in order in the SQL Editor. Under Authentication, URL Configuration, set the Site URL to your domain and add `https://your-domain/**` as a redirect URL.
 2. **Google Cloud.** Enable the Gmail API. Configure the OAuth consent screen (External) with the scopes `gmail.readonly` and `userinfo.email`, and add yourself as a test user. Create a Web OAuth client with the redirect URI `https://your-domain/api/gmail/callback`.
 3. **Google AI Studio.** Create an API key for Gemini.
 4. **Vercel.** Import the repo, add the environment variables below, deploy, and attach your domain.
 5. **Inngest.** Install the Inngest integration on Vercel (or add the two keys yourself), then sync the app at `https://your-domain/api/inngest`.
 6. Open your domain, sign in with the emailed link, and click **Connect Gmail** on the pipeline tab.
+
+### Telegram bot (optional)
+
+1. In Telegram, open [@BotFather](https://t.me/BotFather), send `/newbot` and follow the steps.
+2. Add the token it gives you as `TELEGRAM_BOT_TOKEN` and redeploy. Anyone with the token controls the bot, so keep it secret.
+3. In the app, open Friends & Cash, choose **Connect Telegram**, and press Start in the chat that opens.
+
+The bot only answers the chat you connect. Telegram bot chats are not end-to-end encrypted, so never send card numbers, PINs or OTPs.
 
 ### Environment variables
 
@@ -120,6 +132,7 @@ You need free accounts on Supabase, Google Cloud, Google AI Studio, Inngest and 
 | `GOOGLE_GENERATIVE_AI_API_KEY` | Gemini API key from Google AI Studio |
 | `GEMINI_SECONDS_BETWEEN_CALLS` | Optional, default `5`. Lower it if your Gemini plan allows more than 15 requests a minute |
 | `INNGEST_EVENT_KEY` / `INNGEST_SIGNING_KEY` | From your Inngest app |
+| `TELEGRAM_BOT_TOKEN` | Optional, from [@BotFather](https://t.me/BotFather) |
 | `NEXT_PUBLIC_SENTRY_DSN` | Optional, for error tracking |
 
 ## Privacy and security
@@ -150,6 +163,6 @@ You need free accounts on Supabase, Google Cloud, Google AI Studio, Inngest and 
 - [x] Budget and merchant-rule editor in the app
 - [x] Learn merchant rules from your manual corrections
 - [x] In-app alerts for budgets, new subscriptions and unusual charges
-- [ ] Send those alerts by email or Telegram
+- [x] Send budget alerts by Telegram
 - [ ] Ask questions about your spending in plain language
-- [ ] Receipt photo capture for cash expenses
+- [x] Receipt photo capture for cash expenses, through the Telegram bot

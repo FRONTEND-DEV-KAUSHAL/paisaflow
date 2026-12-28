@@ -7,9 +7,11 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { TransactionsTable } from "@/components/transactions-table";
 import { TransactionDialog } from "@/components/transaction-dialog";
 import { BudgetsRules } from "@/components/budgets-rules";
+import { FriendsCash } from "@/components/friends-cash";
 import {
   DAILY_SPEND_TREND,
   INITIAL_BUDGETS,
+  INITIAL_PEOPLE,
   INITIAL_SYNC_RUNS,
   INITIAL_TRANSACTIONS,
   MONTHLY_CASHFLOW,
@@ -17,13 +19,22 @@ import {
 import { formatINR } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
 import { buildInsights, cashflow, lastSevenDays, monthMetrics, recurringPayments } from "@/lib/metrics";
+import { friendTotals } from "@/lib/ledger/people";
+import { fetchTransactions, isNotMigrated } from "@/lib/supabase/queries";
 import { findMerchantRule, rulesConflict } from "@/lib/pipeline/reconcile";
 import { istMonthKey, monthLabel, shiftMonth } from "@/lib/time";
-import type { Budget, GmailConnection, MerchantRuleRow, SyncRun, Transaction } from "@/types/database";
+import type {
+  Budget,
+  CashCount,
+  GmailConnection,
+  MerchantRuleRow,
+  Person,
+  SyncRun,
+  Transaction,
+} from "@/types/database";
 
 // The sample data stops here, so demo mode treats it as today's month.
 const DEMO_MONTH = "2026-12";
-const PAGE_SIZE = 1000;
 const SYNC_POLL_MS = 4000;
 const SYNC_START_TIMEOUT_MS = 60_000;
 const SYNC_TIMEOUT_MS = 30 * 60_000;
@@ -45,7 +56,7 @@ const NOTICES: Record<string, string> = {
   login_failed: "That sign-in link is invalid or expired. Request a new one.",
 };
 
-const TAB_IDS = ["overview", "transactions", "budgets", "pipeline"] as const;
+const TAB_IDS = ["overview", "transactions", "friends", "budgets", "pipeline"] as const;
 type ActiveTab = (typeof TAB_IDS)[number];
 
 const PIPELINE_STAGES = [
@@ -66,6 +77,10 @@ export function ExpenseApp() {
   const [userEmail, setUserEmail] = React.useState<string | null>(null);
   const [authChecked, setAuthChecked] = React.useState(!live);
   const [gmail, setGmail] = React.useState<GmailConnection | null>(null);
+  const [people, setPeople] = React.useState<Person[]>(live ? [] : INITIAL_PEOPLE);
+  const [counts, setCounts] = React.useState<CashCount[]>([]);
+  const [telegramLinked, setTelegramLinked] = React.useState(false);
+  const [needsMigration, setNeedsMigration] = React.useState(false);
   const [rules, setRules] = React.useState<MerchantRuleRow[]>([]);
   const [budgets, setBudgets] = React.useState<Budget[]>(live ? [] : INITIAL_BUDGETS);
   const [transactions, setTransactions] = React.useState<Transaction[]>(
@@ -77,25 +92,9 @@ export function ExpenseApp() {
   const loadData = React.useCallback(async () => {
     if (!supabase) return;
 
-    const loadTransactions = async () => {
-      // Supabase returns at most 1,000 rows a request.
-      const all: Transaction[] = [];
-      for (;;) {
-        const { data, error } = await supabase
-          .from("transactions")
-          .select("*")
-          .order("occurred_at", { ascending: false })
-          .order("id")
-          .range(all.length, all.length + PAGE_SIZE - 1);
-        if (error) throw new Error(error.message);
-        all.push(...(data as Transaction[]));
-        if (data.length < PAGE_SIZE) return all;
-      }
-    };
-
     try {
-      const [tx, runs, bud, rul, conn] = await Promise.all([
-        loadTransactions(),
+      const [tx, runs, bud, rul, conn, ppl, cnt, tg] = await Promise.all([
+        fetchTransactions(supabase),
         supabase.from("sync_runs").select("*").order("started_at", { ascending: false }).limit(10),
         supabase.from("budgets").select("*").order("category_name"),
         supabase.from("merchant_rules").select("*").order("match_pattern"),
@@ -103,13 +102,22 @@ export function ExpenseApp() {
           .from("gmail_connections")
           .select("google_email, sync_status, last_error")
           .maybeSingle(),
+        supabase.from("people").select("*").order("name"),
+        supabase.from("cash_counts").select("*").order("counted_at", { ascending: false }).limit(10),
+        supabase.from("telegram_links").select("chat_id").maybeSingle(),
       ]);
-      const failed = [runs, bud, rul, conn].find((q) => q.error);
+      const failed = [runs, bud, rul, conn, ppl, cnt, tg].find(
+        (q) => q.error && !isNotMigrated(q.error)
+      );
       if (failed?.error) throw new Error(failed.error.message);
       setTransactions(tx);
       setSyncRuns((runs.data as SyncRun[]) || []);
       setBudgets((bud.data as Budget[]) || []);
       setRules((rul.data as MerchantRuleRow[]) || []);
+      setNeedsMigration(isNotMigrated(ppl.error));
+      setPeople((ppl.data as Person[]) || []);
+      setCounts((cnt.data as CashCount[]) || []);
+      setTelegramLinked(!!tg.data?.chat_id);
       setGmail((conn.data as GmailConnection | null) ?? null);
     } catch (err) {
       setSyncToast(`Couldn't load your ledger: ${err instanceof Error ? err.message : "unknown error"}`);
@@ -158,6 +166,8 @@ export function ExpenseApp() {
     const useSampleCharts = !live && isCurrentMonth;
     return {
       ...monthMetrics(transactions, month),
+      friends: friendTotals(transactions.filter((t) => istMonthKey(t.occurred_at) === month)),
+      friendsOverall: friendTotals(transactions),
       cashflow: useSampleCharts ? MONTHLY_CASHFLOW : cashflow(transactions, month),
       dailyTrend: live ? lastSevenDays(transactions) : DAILY_SPEND_TREND,
       recurring: recurringPayments(transactions),
@@ -423,6 +433,7 @@ export function ExpenseApp() {
   const tabs = [
     { id: "overview" as const, label: "Overview & Charts" },
     { id: "transactions" as const, label: `Transactions (${transactions.length})` },
+    { id: "friends" as const, label: "Friends & Cash" },
     { id: "budgets" as const, label: "Budgets & Rules" },
     { id: "pipeline" as const, label: "Email Pipeline & Sync" },
   ];
@@ -595,6 +606,37 @@ export function ExpenseApp() {
                       </li>
                     ))}
                   </ul>
+                </CardContent>
+              </Card>
+            )}
+
+            {people.length > 0 && (
+              <Card>
+                <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0">
+                  <CardTitle>Money to friends</CardTitle>
+                  <Button variant="outline" size="sm" onClick={() => setTab("friends")}>
+                    See who
+                  </Button>
+                </CardHeader>
+                <CardContent>
+                  <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+                    {(
+                      [
+                        ["Lent this month", metrics.friends.lent],
+                        ["Given for good", metrics.friends.given],
+                        ["Came back", metrics.friends.cameBack],
+                        ["Overall balance", metrics.friendsOverall.balance],
+                      ] as const
+                    ).map(([label, value]) => (
+                      <div key={label}>
+                        <dt className="text-sm text-muted-foreground">{label}</dt>
+                        <dd className="num mt-1 font-display text-xl font-medium">{formatINR(value)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <p className="mt-3 text-xs text-muted-foreground">
+                    Lent money isn&apos;t part of Net Spend. Money given for good is.
+                  </p>
                 </CardContent>
               </Card>
             )}
@@ -851,7 +893,33 @@ export function ExpenseApp() {
           </Card>
         )}
 
-        {/* TAB 3: BUDGETS & RULES */}
+        {/* TAB 3: FRIENDS & CASH */}
+        {dataLoaded && tab === "friends" && needsMigration && (
+          <Card>
+            <CardHeader>
+              <CardTitle>One database update needed</CardTitle>
+              <CardDescription>
+                Run supabase/migrations/0002_friends_cash_telegram.sql in the Supabase SQL Editor, then refresh
+              </CardDescription>
+            </CardHeader>
+          </Card>
+        )}
+        {dataLoaded && tab === "friends" && !needsMigration && (
+          <FriendsCash
+            supabase={supabase}
+            transactions={transactions}
+            people={people}
+            counts={counts}
+            telegramLinked={telegramLinked}
+            setTransactions={setTransactions}
+            setPeople={setPeople}
+            setCounts={setCounts}
+            updateTransactions={updateTransactions}
+            notify={setSyncToast}
+          />
+        )}
+
+        {/* TAB 4: BUDGETS & RULES */}
         {dataLoaded && tab === "budgets" && (
           <BudgetsRules
             budgets={budgets}
@@ -863,7 +931,7 @@ export function ExpenseApp() {
           />
         )}
 
-        {/* TAB 4: EMAIL-TO-TRANSACTION PIPELINE */}
+        {/* TAB 5: EMAIL-TO-TRANSACTION PIPELINE */}
         {dataLoaded && tab === "pipeline" && (
           <div className="space-y-6">
             <Card>
@@ -1003,6 +1071,7 @@ export function ExpenseApp() {
       <TransactionDialog
         open={dialogOpen}
         onOpenChange={setDialogOpen}
+        people={people}
         editingTx={editingTx}
         onSave={handleSaveTransaction}
       />

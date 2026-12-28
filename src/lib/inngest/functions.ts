@@ -1,6 +1,7 @@
 import { inngest } from "./client";
 import { createServiceRoleSupabase } from "../supabase/server";
 import { createSyncOps, type SyncConnection } from "../sync/ops";
+import { sendSyncAlerts } from "../telegram/notify";
 import { runUserSync, type StepTools } from "../sync/run-user-sync";
 
 // Gemini's free tier allows 15 requests a minute. One every 5 seconds is at most 12.
@@ -49,7 +50,14 @@ export const syncGmailTransactions = inngest.createFunction(
         userIdFilter ? "manual_trigger" : "inngest_cron",
         attempt >= RETRIES
       );
-      summary.push(await runUserSync(conn.user_id, step as unknown as StepTools, ops, PACE_MS));
+      const result = await runUserSync(conn.user_id, step as unknown as StepTools, ops, PACE_MS);
+      summary.push(result);
+      await step.run(`alert-${conn.user_id}`, async () => {
+        // The sync itself is done; a Telegram problem must not mark it as failed.
+        await sendSyncAlerts(supabase, conn.user_id, result.needsReconnect).catch((err) =>
+          console.error("Telegram alert failed:", err instanceof Error ? err.message : err)
+        );
+      });
     }
     return { syncedUsers: summary.length, summary };
   }

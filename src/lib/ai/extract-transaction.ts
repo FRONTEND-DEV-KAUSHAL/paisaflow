@@ -40,6 +40,7 @@ Rules:
   * "refund": merchant refund, UPI reversal, cashback credit
   * "investment": mutual fund SIP, Groww/Zerodha/NSE/BSE/PPF/NPS/stock purchase
   * "transfer": self-transfer between user's own accounts or credit card bill payment
+- Cash withdrawn from or deposited to the account at an ATM, machine or branch: payment_mode "Cash", classification "transfer", category "Self Transfer", merchant "Cash withdrawal" or "Cash deposit".
 - occurred_at: ISO 8601 with the +05:30 offset. Include the time when the email states one, otherwise give the date only.
 - account_last4: only the last 4 digits.
 - Extract UTR / RRN / Reference number if present for deduplication.
@@ -213,4 +214,4 @@ export async function extractTransactionFromEmail(
   throw lastError;
 }
 
-const EXTRACTION_MODELS = ["gemini-3.5-flash-lite", "gemini-flash-lite-latest"];
+export const EXTRACTION_MODELS = ["gemini-3.5-flash-lite", "gemini-flash-lite-latest"];

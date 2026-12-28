@@ -36,6 +36,7 @@ export interface Transaction {
   email_subject?: string | null;
   raw_snippet?: string | null;
   notes?: string | null;
+  person_id?: string | null;
 }
 
 export interface Budget {
@@ -70,4 +71,19 @@ export interface GmailConnection {
   google_email: string;
   sync_status: "connected" | "syncing" | "error" | "disconnected";
   last_error: string | null;
+}
+
+export type PersonUsual = "loan" | "gift" | "ask";
+
+export interface Person {
+  id: string;
+  name: string;
+  aliases: string[];
+  usual: PersonUsual;
+}
+
+export interface CashCount {
+  id: string;
+  amount: number;
+  counted_at: string;
 }
