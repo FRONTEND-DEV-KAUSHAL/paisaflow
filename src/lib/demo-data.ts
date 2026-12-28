@@ -1,4 +1,4 @@
-import type { Budget, SyncRun, Transaction } from "@/types/database";
+import type { Budget, Person, SyncRun, Transaction } from "@/types/database";
 
 export const CATEGORY_COLORS: Record<string, string> = {
   "Food & Dining": "#f97316",
@@ -13,10 +13,30 @@ export const CATEGORY_COLORS: Record<string, string> = {
   Refund: "#06b6d4",
   "SIP & Investments": "#6366f1",
   "Self Transfer": "#64748b",
+  "Friends & Family": "#f43f5e",
+  "Lent & Borrowed": "#a78bfa",
+  "Untracked Cash": "#78716c",
   Uncategorized: "#94a3b8",
 };
 
 export const INITIAL_TRANSACTIONS: Transaction[] = [
+  {
+    id: "tx-friend-1",
+    user_id: "demo",
+    category_name: "Lent & Borrowed",
+    occurred_at: "2026-12-01T10:00:00.000Z",
+    amount: 2000,
+    currency: "INR",
+    direction: "debit",
+    classification: "transfer",
+    merchant: "Raj Patel",
+    payment_mode: "UPI",
+    bank_name: "HDFC Bank",
+    is_recurring: false,
+    review_status: "reviewed",
+    confidence_score: 1,
+    person_id: "p-1",
+  },
   {
     id: "tx-1",
     user_id: "demo",
@@ -344,4 +364,8 @@ export const INITIAL_SYNC_RUNS: SyncRun[] = [
     needs_review_count: 0,
     status: "completed",
   },
+];
+
+export const INITIAL_PEOPLE: Person[] = [
+  { id: "p-1", name: "Raj Patel", aliases: ["raj patel"], usual: "loan" },
 ];

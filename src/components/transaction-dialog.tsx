@@ -15,7 +15,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CATEGORY_COLORS } from "@/lib/demo-data";
 import { istDateKey } from "@/lib/time";
-import type { Transaction } from "@/types/database";
+import { friendFields } from "@/lib/ledger/people";
+import type { Person, Transaction } from "@/types/database";
 
 const TransactionFormSchema = z.object({
   merchant: z.string().min(2, "Enter a merchant or title"),
@@ -25,6 +26,7 @@ const TransactionFormSchema = z.object({
   payment_mode: z.string().min(1),
   occurred_at: z.string().min(1),
   notes: z.string().optional(),
+  person_id: z.string().optional(),
 });
 
 type TransactionFormValues = z.infer<typeof TransactionFormSchema>;
@@ -33,16 +35,18 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   editingTx?: Transaction | null;
+  people?: Person[];
   onSave: (tx: Transaction, rememberMerchant: boolean) => void;
 }
 
-export function TransactionDialog({ open, onOpenChange, editingTx, onSave }: Props) {
+export function TransactionDialog({ open, onOpenChange, editingTx, people = [], onSave }: Props) {
   const {
     register,
     handleSubmit,
     reset,
     formState: { errors },
     watch,
+    setValue,
   } = useForm<TransactionFormValues>({
     resolver: zodResolver(TransactionFormSchema),
     defaultValues: {
@@ -70,6 +74,7 @@ export function TransactionDialog({ open, onOpenChange, editingTx, onSave }: Pro
         payment_mode: editingTx.payment_mode,
         occurred_at: istDateKey(editingTx.occurred_at),
         notes: editingTx.notes || "",
+        person_id: editingTx.person_id || "",
       });
     } else {
       reset({
@@ -80,6 +85,7 @@ export function TransactionDialog({ open, onOpenChange, editingTx, onSave }: Pro
         payment_mode: "Cash",
         occurred_at: istDateKey(new Date()),
         notes: "",
+        person_id: "",
       });
     }
   }, [editingTx, open, reset]);
@@ -116,6 +122,8 @@ export function TransactionDialog({ open, onOpenChange, editingTx, onSave }: Pro
       occurred_at: occurredAt,
       review_status: "reviewed",
       notes: values.notes || null,
+      // Only sent when used, so saving also works before migration 0002.
+      ...(values.person_id || editingTx?.person_id ? { person_id: values.person_id || null } : {}),
     };
     onSave(saved, remember);
     onOpenChange(false);
@@ -206,10 +214,43 @@ export function TransactionDialog({ open, onOpenChange, editingTx, onSave }: Pro
                 <option value="Credit Card">Credit Card</option>
                 <option value="Debit Card">Debit Card</option>
                 <option value="IMPS/NEFT">IMPS/NEFT</option>
+                <option value="NetBanking">NetBanking</option>
                 <option value="Auto-Debit">Auto-Debit</option>
                 <option value="Cash">Cash</option>
+                {editingTx?.payment_mode === "Adjustment" && <option value="Adjustment">Adjustment</option>}
               </select>
             </div>
+
+            {people.length > 0 && (
+              <div className="col-span-2">
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                  Friend (optional)
+                </label>
+                <select
+                  {...register("person_id", {
+                    onChange: (e) => {
+                      const person = people.find((p) => p.id === e.target.value);
+                      if (!person) return;
+                      const fields = friendFields(
+                        person.usual === "gift" ? "gift" : "loan",
+                        editingTx?.direction ?? "debit"
+                      );
+                      setValue("classification", fields.classification);
+                      setValue("category_name", fields.category_name);
+                    },
+                  })}
+                  className="flex h-9 w-full rounded-lg border border-input bg-card px-3 text-sm"
+                >
+                  <option value="">Not a friend</option>
+                  {people.map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Transfer means lent. Expense means given for good.
+                </p>
+              </div>
+            )}
 
             <div className="col-span-2">
               <label className="mb-1 block text-xs font-medium text-muted-foreground">

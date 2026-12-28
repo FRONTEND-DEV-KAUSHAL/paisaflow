@@ -9,7 +9,7 @@ import { CATEGORY_COLORS } from "@/lib/demo-data";
 import type { Budget, MerchantRuleRow, TransactionClassification } from "@/types/database";
 
 const CATEGORIES = Object.keys(CATEGORY_COLORS);
-const NOT_SPENDING = ["Salary", "Freelance & Bonus", "Refund", "SIP & Investments", "Self Transfer"];
+const NOT_SPENDING = ["Salary", "Freelance & Bonus", "Refund", "SIP & Investments", "Self Transfer", "Lent & Borrowed"];
 const BUDGET_CATEGORIES = CATEGORIES.filter((c) => !NOT_SPENDING.includes(c));
 const TYPES: TransactionClassification[] = ["expense", "income", "refund", "investment", "transfer"];
 

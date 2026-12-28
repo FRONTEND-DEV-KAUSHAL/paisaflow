@@ -15,7 +15,10 @@ import {
 } from "../ai/rate-limit";
 import { checkDuplicate } from "../pipeline/dedupe";
 import { reconcileTransaction } from "../pipeline/reconcile";
+import { matchPerson, usualFields } from "../ledger/people";
+import { isNotMigrated } from "../supabase/queries";
 import { normalizeOccurredAt } from "../time";
+import type { Person } from "../../types/database";
 import { addOutcome, type EmailOutcome, type SyncOps } from "./run-user-sync";
 
 // Two Inngest steps per email, so this stays well inside its 1,000-step limit per run.
@@ -211,8 +214,9 @@ export function createSyncOps(
     extracted.occurred_at = normalizeOccurredAt(extracted.occurred_at, receivedAt);
 
     const ref = extracted.reference_number?.trim();
-    const [rules, sameRef] = await Promise.all([
+    const [rules, people, sameRef] = await Promise.all([
       supabase.from("merchant_rules").select("*").eq("user_id", userId),
+      supabase.from("people").select("*").eq("user_id", userId),
       ref
         ? supabase
             .from("transactions")
@@ -223,6 +227,10 @@ export function createSyncOps(
         : Promise.resolve({ data: [] as { reference_number: string }[], error: null }),
     ]);
     if (rules.error) throw new Error(`Couldn't load merchant rules: ${rules.error.message}`);
+    // Before migration 0002 there are no friends to match, and syncing must still work.
+    if (people.error && !isNotMigrated(people.error)) {
+      throw new Error(`Couldn't load friends: ${people.error.message}`);
+    }
     if (sameRef.error) throw new Error(`Couldn't check for duplicates: ${sameRef.error.message}`);
 
     // Message ID and fingerprint repeats are caught by the table's unique indexes on insert.
@@ -234,6 +242,15 @@ export function createSyncOps(
     if (dup.isDuplicate) return "duplicate";
 
     const reconciled = reconcileTransaction(extracted, rules.data || []);
+
+    // Payments to and from friends file themselves the way you usually treat that person.
+    const person = matchPerson(reconciled.merchant, (people.data as Person[] | null) || []);
+    if (person) {
+      const fields = usualFields(person.usual, reconciled.direction);
+      if (fields) Object.assign(reconciled, fields, { review_status: "auto_approved" });
+      else reconciled.review_status = "needs_review";
+    }
+
     const { error } = await supabase.from("transactions").insert({
       user_id: userId,
       gmail_message_id: email.gmailMessageId,
@@ -242,6 +259,7 @@ export function createSyncOps(
       email_subject: email.subject,
       raw_snippet: email.snippet,
       ...reconciled,
+      ...(person ? { person_id: person.id } : {}),
     });
     if (error?.code === UNIQUE_VIOLATION) return "duplicate";
     if (error) throw new Error(`Couldn't save the transaction: ${error.message}`);

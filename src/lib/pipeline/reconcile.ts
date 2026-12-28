@@ -76,11 +76,20 @@ export function reconcileTransaction(
     isRecurring = matchedRule.is_recurring;
   }
 
+  // Cash in a bank email is money moving between the account and your pocket: a withdrawal isn't
+  // spending and a deposit isn't salary. A deposit could still be real income, so ask.
+  const bankCash = extracted.payment_mode === "Cash" && !matchedRule;
+  if (bankCash) {
+    category = "Self Transfer";
+    classification = "transfer";
+  }
+
   // Low confidence is mostly doubt about the category, which a user rule settles.
   const minConfidence = matchedRule ? 0.6 : 0.85;
   const reviewStatus: ReviewStatus =
     extracted.confidence_score < minConfidence ||
     category === "Uncategorized" ||
+    (bankCash && extracted.direction === "credit") ||
     (extracted.amount || 0) >= 50000
       ? "needs_review"
       : "auto_approved";
